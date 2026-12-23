@@ -1,4 +1,5 @@
 """Exercise rule selection with disposable profiles. Never touch a real account."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -13,6 +14,46 @@ def require(condition, label):
         raise RuntimeError(label)
 
 
+def check_bridge(config, base, env):
+    server = json.loads(config.read_bytes())["mcpServers"]["thinking-library"]
+    # Never run an executable selected by a user config file.
+    bridge = next((base / ".thinking-library/releases").glob("*/superpowers-clarity/memory/bridge.py"))
+    flags = ["-I", "-S", "-B", "-X", "utf8", str(bridge)]
+    require(server == {"command": sys.executable, "args": flags, "disabled": False}, "unexpected server")
+    project = base / "First"
+    other = base / "Second"
+    project.mkdir()
+    other.mkdir()
+
+    def call(*rows):
+        messages = [
+            {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            {"method": "notifications/initialized"},
+            {"id": 2, "method": "tools/list"},
+        ]
+        for name, args in rows:
+            messages.append({"id": len(messages), "method": "tools/call",
+                             "params": {"name": name, "arguments": args}})
+        data = "".join(json.dumps(dict(msg, jsonrpc="2.0")) + "\n" for msg in messages)
+        proc = subprocess.run([sys.executable, *flags], cwd=project, env=env, input=data,
+                              text=True, encoding="utf-8", capture_output=True, timeout=30, check=True)
+        responses = [json.loads(line)["result"] for line in proc.stdout.splitlines()]
+        require({t["name"] for t in responses[1]["tools"]} == {"recall", "remember"}, "extra tools")
+        return [json.loads(result["content"][0]["text"]) for result in responses[2:]]
+
+    args = {"workspace": str(project), "query": "dispatch"}
+    fresh, saved = call(("recall", args), ("remember", {
+        "workspace": str(project), "key": "brief", "text": "Start each report with the route",
+        "tags": "dispatch route", "kind": "preference", "evidence": "user",
+        "ref": "example", "check_query": "route"}))
+    require(fresh["items"] == [] and fresh["startup"]["verified"] and fresh["workflow"], "startup")
+    require(fresh["startup"]["first_card"]["path"] == "knowledge/cue.md", "first card")
+    require(saved["verified"] and saved["result"] == "saved", "read after save")
+    hit, miss, denied = call(("recall", args), ("recall", dict(args, workspace=str(other))),
+                             ("recall", dict(args, workspace="..")))
+    require(hit["items"] == [saved["item"]] and not miss["items"] and "error" in denied, "MCP scope")
+
+
 def run():
     with TemporaryDirectory() as temp:
         base = Path(temp).resolve()
@@ -20,7 +61,9 @@ def run():
         env.update(HOME=str(base), USERPROFILE=str(base), CODEX_HOME=str(base / "codex"),
                    CLAUDE_CONFIG_DIR=str(base / "claude"), PYTHONUTF8="1")
 
-        def connect(agent, *args, error=False):
+        def connect(agent, *args, error=False, consent=True):
+            if agent == "antigravity" and consent and not args:
+                args = ("--allow-remember",)
             proc = subprocess.run(
                 [sys.executable, "-I", "-X", "utf8", "-B", str(ROOT / "connect.py"), "--agent", agent, *args],
                 cwd=base, env=env, text=True, encoding="utf-8", capture_output=True, timeout=90)
@@ -38,19 +81,48 @@ def run():
         default = gemini / "AGENTS.md"
         rules = gemini / "GEMINI.md"
         original = b"\xef\xbb\xbf# My settings\r\nKeep this line"
+        settings = gemini / "antigravity-cli/settings.json"
+        mcp = gemini / "config/mcp_config.json"
+        connect("antigravity", consent=False)
+        require(not settings.exists() and not mcp.exists(), "implicit permission")
+        connect("antigravity", "--disconnect")
         require(connect("antigravity") == default, "wrong target")
+        require(json.loads(settings.read_bytes()) == {
+            "permissions": {"allow": ["mcp(thinking-library/remember)"]}}, "unexpected permission")
         first = default.read_bytes()
+        config = gemini / "config/mcp_config.json"
+        check_bridge(config, base, env)
+        registered = config.read_bytes()
         require(first.count(b"thinking-library:begin") == 1, "bad new rule")
         connect("antigravity")
         require(default.read_bytes() == first, "repeat install changed the rule")
         connect("antigravity", "--disconnect")
-        require(not default.exists(), "new rule left behind")
+        require(not default.exists() and not config.exists() and not settings.exists(), "new settings left behind")
+        denied = b'{"permissions": {"deny":["mcp(*)"]}}'
+        settings.write_bytes(denied)
+        connect("antigravity")
+        require(settings.read_bytes() == denied and not config.exists(), "bypassed denial")
+        connect("antigravity", "--disconnect")
+        original_settings = b'{"permissions":{"allow":["read_file(Example)"]}}'
+        settings.write_bytes(original_settings)
+        existing = b'{\r\n  "mcpServers": {"other": {"command": "original"}}\r\n}\r\n'
+        config.write_bytes(existing)
 
         default.write_bytes(original)
         connect("antigravity")
         require(default.read_bytes().startswith(original), "existing data lost")
         connect("antigravity", "--disconnect")
-        require(default.read_bytes() == original, "round trip changed existing settings")
+        require(default.read_bytes() == original and config.read_bytes() == existing,
+                "round trip changed existing settings")
+        require(settings.read_bytes() == original_settings, "existing permission changed")
+        config.write_bytes(registered)
+        connect("antigravity")
+        require(config.read_bytes() == registered and b"thinking-library:begin" in default.read_bytes(),
+                "unmanaged MCP config")
+        connect("antigravity", "--disconnect")
+        require(config.read_bytes() == registered and default.read_bytes() == original,
+                "unmanaged server removed")
+        config.write_bytes(existing)
 
         # The previous manual setup could have been pasted into GEMINI.md.
         manual = connect("manual")
