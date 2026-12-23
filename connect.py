@@ -71,13 +71,14 @@ def check_source():
     return runpy.run_path(str(checker))["verify"](SOURCE)
 
 
-def prepare(verify_only, prior):
-    releases = BASE / "releases"
+def prepare(verify_only, prior, base=BASE):
+    releases = base / "releases"
     if check_path(SOURCE) != "dir":
         raise ValueError("请完整解压，再从包内运行 connect.py。")
     check_path(releases)
-    check_path(BASE / "personal")
-    if BASE.resolve().is_relative_to(SOURCE.resolve()) or SOURCE.resolve().is_relative_to(releases.resolve()):
+    if base == BASE:
+        check_path(base / "personal")
+    if base.resolve().is_relative_to(SOURCE.resolve()) or SOURCE.resolve().is_relative_to(releases.resolve()):
         raise ValueError("源目录与安装目录重叠，请把完整包放到其他目录。")
     signature = fingerprint(SOURCE)
     # Never overwrite or rename a locally edited installation. Only reuse

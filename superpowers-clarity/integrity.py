@@ -78,6 +78,8 @@ def check_routes(files, docs):
             targets.append(name)
         return targets
 
+    require({"catalog.py", "memory/policy.py", "memory/bridge.py"} <= files.keys(),
+            "缺少目录、通用记忆规则或个人记忆工具。")
     judgment = "superpowers-judgment/using-superpowers.md"
     cognition = "explain-for-transfer/guide.md"
     knowledge = "knowledge/index.md"

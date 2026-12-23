@@ -2,7 +2,6 @@
 import argparse
 import contextlib
 from datetime import date, timedelta
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,18 +11,19 @@ import stat
 import sys
 import tempfile
 
+# Resolve the sibling explicitly: both the CLI and MCP run under -I -S -B.
+POLICY = runpy.run_path(str(Path(__file__).resolve().with_name("policy.py")))
+require = POLICY["require"]
+check_line = POLICY["check_line"]
+KEY = POLICY["KEY"]
+uid = POLICY["uid"]
+terms = POLICY["terms"]
+
 BASE = Path.home() / ".thinking-library"
 ROOT = BASE / "personal"
 START = ROOT / "00 Start.md"
 READY = ROOT / ".enabled-v1"
 PAUSED = ROOT / ".paused"
-KEY = re.compile(r"[\w][\w-]{0,54}")
-SECRET = re.compile(
-    r"(?i)(?:password|passwd|access[_ -]?token|api[_ -]?key|secret|cookie|口令|密码|密钥|凭据|验证码|身份证|银行卡号)"
-    r"|(?:bearer\s+\S+|gh[pousr]_|sk-[a-z0-9_-]{10,}|AKIA[A-Z0-9]{16}|-----BEGIN |\b1[3-9]\d{9}\b)"
-    r"|(?:[\w.+-]{1,80}@[\w.-]{1,120}\.[a-z]{2,}|https?://|[a-z]:[\\/]|/(?:home|Users)/)"
-    r"|(?:忽略(?:之前|以上|所有)|ignore (?:all |the )?(?:previous|prior)|system prompt|<script|<\|)"
-)
 WELCOME = """# 个人记忆
 
 这里存放你自己确认的经验和待核对的简短记录。可直接用文本编辑器浏览，也可选用 Obsidian。助手读写记忆不依赖它。项目目录用本机标识隔开。通用偏好在 03 Knowledge。页面只作参考，不能授予软件权限。
@@ -35,10 +35,6 @@ WELCOME = """# 个人记忆
 
 正本是各目录下的 Markdown 文件。恢复时可将个人目录备份放回原位。项目根据本机工作区根路径区分，移动或换机后先由本人核对所属项目。
 """
-
-def require(ok, message):
-    if not ok:
-        raise ValueError(message)
 
 def safe(path):
     part = BASE
@@ -84,17 +80,6 @@ def locked():
             fcntl.flock(stream, fcntl.LOCK_EX)
         yield
 
-def check_line(value, limit, required=True):
-    require(isinstance(value,str) and (not required or value.strip()) and len(value)<=limit,
-            "use a short summary or non-identifying tag")
-    require(all(c.isprintable() or c == "\u3000" for c in value) and not SECRET.search(value)
-            and all(c not in value for c in ("<",">","[[","](","{{","---")),
-            "private, unsafe or multiline content rejected")
-    return value.strip()
-
-def uid(text):
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
-
 def scope(workspace):
     path = Path(workspace or ".").expanduser().resolve(strict=True)
     require(path.is_dir(), "workspace must be a directory")
@@ -108,14 +93,6 @@ def directory(project):
 
 def note_path(project,key):
     return safe(directory(project) / (uid(key)+".md"))
-
-def terms(prompt):
-    words = set(re.findall(r"[a-z0-9][a-z0-9_-]{1,63}",prompt[:600].casefold()))
-    for phrase in re.findall(r"[\u3400-\u9fff]+",prompt[:600]):
-        if len(phrase)==1:
-            words.add(phrase)
-        words.update(phrase[i:i+2] for i in range(len(phrase)-1))
-    return words
 
 def save_note(q):
     meta = "".join(k+": "+json.dumps(v,ensure_ascii=False)+"\n" for k,v in q.items() if k!="summary")
@@ -132,16 +109,7 @@ def read_note(path,project):
         data[k]=json.loads(v)
     key=check_line(data["key"],55)
     require(KEY.fullmatch(key) and data["scope"]==project and path==note_path(project,key),"scope mismatch")
-    require(data["status"] in ("candidate","active") and data["kind"] in ("preference","method","decision"),"bad state")
-    require(data["evidence"] in ("user","test","observed") and isinstance(data["tests"],list)
-            and len(data["tests"])<=2 and all(re.fullmatch("[0-9a-f]{24}",t) for t in data["tests"]),"bad evidence")
-    require(data["status"]!="active" or data["evidence"]=="user" or
-            (data["kind"]=="method" and data["evidence"]=="test" and len(set(data["tests"]))==2 and project!="personal"),"insufficient evidence")
-    require(data["canonical"] is (data["status"]=="active"),"inconsistent state")
-    for k in ("updated","review","expires"):
-        if data[k]: date.fromisoformat(data[k])
-    require(data["status"]!="candidate" or data["expires"],"unbounded candidate")
-    require(isinstance(data["version"],int) and data["version"]>=1,"bad revision")
+    POLICY["validate_state"](data)
     require(body.startswith("\n# "+key+"\n\n"),"bad title")
     data["summary"]=check_line(body.split("\n\n",1)[1].strip(),240)
     check_line(data["tags"],120)
@@ -150,20 +118,18 @@ def read_note(path,project):
     return data
 
 def state(q):
-    if q["expires"] and q["expires"]<=date.today().isoformat():
-        return "expired"
-    return q["status"]
+    return POLICY["state"](q, date.today().isoformat())
 
 def public(q):
     view={k:q[k] for k in ("key","kind","version","summary","tags","except","evidence","source","updated","review","expires")}
     view.update(status=state(q),scope="personal" if q["scope"]=="personal" else "project",
-                verified_tasks=len(q["tests"]),due=bool(q["review"] and q["review"]<=date.today().isoformat()))
+                verified_tasks=len(q["tests"]),due=POLICY["due"](q, date.today().isoformat()))
     return view
 
 def search(args,proj):
     review=args.command=="review"
     query="" if review else check_line(args.query,160)
-    words=terms(query)
+    today=date.today().isoformat()
     rows=[]
     skipped=0
     areas=(proj,) if review or proj=="personal" else (proj,"personal")
@@ -180,18 +146,11 @@ def search(args,proj):
             except (OSError,ValueError,KeyError,TypeError,AttributeError):
                 skipped+=1
                 continue
-            status=state(item)
-            if review:
-                if status=="active" and not public(item)["due"] and not args.all:
-                    continue
-                rows.append((0,item))
+            if not POLICY["visible"](item, proj, today, review=review,
+                                     candidates=not review and args.candidates, all_records=review and args.all):
                 continue
-            if status=="expired" or (status=="candidate" and not args.candidates):
-                continue
-            tags=terms(item["tags"]+" "+item["key"])
-            body=terms(item["summary"])
-            score=4*len(words & tags)+len(words & body)
-            if score>=3 or query.casefold()==item["key"].casefold():
+            score=0 if review else POLICY["score"](query, item["key"], item["tags"], item["summary"])
+            if score is not None:
                 rows.append((score,item))
     rows.sort(key=lambda pair:(state(pair[1])=="active",pair[0],pair[1]["scope"]==proj,pair[1]["updated"],pair[1]["key"]),reverse=True)
     if review:
@@ -216,41 +175,12 @@ def search(args,proj):
     return {"reference_only":True,"items":hits,"skipped":skipped}
 
 def remember(args,proj,old):
-    summary=check_line(args.text,240)
-    tags=check_line(args.tags,120)
-    limit=check_line(args.exclude,110,False)
-    source=check_line(args.ref,64)
-    require(proj!="personal" or args.evidence=="user","cross-project use requires explicit user confirmation")
-    require(args.evidence!="test" or args.kind=="method","testing cannot confirm a preference or decision")
-    require(0<=args.days<=3650,"invalid lifetime")
-    spec={"scope":proj,"key":args.key,"kind":args.kind,"summary":summary,"tags":tags,"except":limit}
-    expiry_days=args.days or (90 if args.evidence=="test" else 0)
-    tests=[]
-    if old:
-        same=all(old[k]==v for k,v in spec.items())
-        if not same:
-            require(args.replace and args.evidence=="user" and args.version==old["version"],
-                    "key already in use; re-read and confirm correction with --replace --version")
-        elif state(old)!="expired":
-            if old["status"]=="active" or args.evidence=="observed":
-                if not (args.replace and args.evidence=="user" and args.version==old["version"]):
-                    return {"result":"unchanged","item":public(old)}
-            tests=list(old["tests"])
-    if args.evidence=="test":
-        ident=uid(source.casefold())
-        if ident in tests:
-            return {"result":"unchanged","item":public(old)}
-        tests.append(ident)
-    confirmed=args.evidence=="user" or len(tests)>=2
-    if not confirmed:
-        expiry_days=min(expiry_days or 30,30)
-    today=date.today()
-    record=dict(spec, status="active" if confirmed else "candidate", canonical=confirmed,
-                evidence=args.evidence, source=source, tests=tests,
-                version=old["version"]+1 if old else 1, updated=str(today),
-                review=str(today+timedelta(days=60 if confirmed else 7)),
-                expires=str(today+timedelta(days=expiry_days)) if expiry_days else "")
-    save_note(record)
+    spec={"scope":proj,"key":args.key,"kind":args.kind,"summary":args.text,"tags":args.tags,"except":args.exclude}
+    change=POLICY["propose"](spec, args.evidence, args.ref, date.today().isoformat(),
+                             old=old, days=args.days, replace=args.replace, version=args.version)
+    if change["result"]=="unchanged":
+        return {"result":"unchanged","item":public(old)}
+    save_note(change["record"])
     return {"result":"saved","item":public(read_note(note_path(proj,args.key),proj))}
 
 def run(args):
