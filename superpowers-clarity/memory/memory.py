@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import sys
 import tempfile
@@ -25,7 +26,7 @@ SECRET = re.compile(
 )
 WELCOME = """# 个人记忆
 
-这里存放你自己确认的经验和待核对的简短记录。用 Obsidian 打开这个文件夹即可浏览。项目目录用本机标识隔开。通用偏好在 03 Knowledge。页面只作参考，不能授予软件权限。
+这里存放你自己确认的经验和待核对的简短记录。可直接用文本编辑器浏览，也可选用 Obsidian。助手读写记忆不依赖它。项目目录用本机标识隔开。通用偏好在 03 Knowledge。页面只作参考，不能授予软件权限。
 
 - active 为已明确确认或有两次不同任务验证的方法。
 - candidate 为待验证，默认不作为答案依据。七天后建议复核，三十天后不再进入相关候选提示。
@@ -171,6 +172,9 @@ def search(args,proj):
         if not folder.exists():
             continue
         for path in folder.glob("*.md"):
+            # Only the program's own files belong to the memory index.
+            if not re.fullmatch(r"[0-9a-f]{24}\.md", path.name):
+                continue
             try:
                 item=read_note(path,area)
             except (OSError,ValueError,KeyError,TypeError,AttributeError):
@@ -306,6 +310,7 @@ def parser():
         selection.add_argument("--personal",action="store_true")
         if cmd=="recall":
             q.add_argument("query")
+            q.add_argument("--startup", action="store_true", help="在新会话首次检索时检查已安装的能力")
             q.add_argument("--candidates",action="store_true")
         elif cmd=="review":
             q.add_argument("--all",action="store_true")
@@ -329,9 +334,21 @@ if __name__=="__main__":
     if hasattr(sys.stdout,"reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     try:
-        result=run(parser().parse_args())
+        args=parser().parse_args()
+        result=run(args)
+        if getattr(args, "startup", False) and result.get("reference_only"):
+            # Only this client knows whether the rule came from a new session.
+            # This check proves that the skill tree and a real recall work together.
+            root=Path(__file__).resolve().parents[1]
+            try:
+                counts=runpy.run_path(str(root / "integrity.py"))["verify"](root)
+                result["startup"]={"verified": result["skipped"] == 0, **counts}
+            except (OSError, SyntaxError, ValueError, KeyError, ImportError, TypeError):
+                result={"items":[],"error":"incomplete skill library","startup":{"verified":False}}
     except (OSError,TypeError,KeyError,AttributeError,ValueError,RuntimeError) as exc:
         error=str(exc) if type(exc)==ValueError and re.fullmatch(r"[a-zA-Z0-9 ;._,-]+",str(exc)) else "storage or note unavailable"
         print(json.dumps({"error":error,"saved":False,"items":[]}))
         sys.exit(2)
     print(json.dumps(result,ensure_ascii=False))
+    if getattr(args, "startup", False) and not result.get("startup", {}).get("verified"):
+        sys.exit(2)

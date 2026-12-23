@@ -24,7 +24,13 @@ def run():
             proc = subprocess.run(
                 [sys.executable, "-I", "-X", "utf8", "-B", str(ROOT / "connect.py"), "--agent", agent, *args],
                 cwd=base, env=env, text=True, encoding="utf-8", capture_output=True, timeout=90)
-            require(proc.returncode == (1 if error else 0), proc.stderr or agent)
+            if error:
+                require(proc.returncode == 1, proc.stderr or agent)
+            elif "--disconnect" in args:
+                require(proc.returncode == 0, proc.stderr or agent)
+            else:
+                require(proc.returncode in ((0, 3) if agent == "codex" else (3,)), proc.stderr or agent)
+                require(("部分接入" in proc.stdout) == (proc.returncode == 3), "incorrect status")
             if not error and "--disconnect" not in args:
                 return Path(proc.stdout.splitlines()[-1])
 
@@ -74,7 +80,25 @@ def run():
         connect("manual", "--disconnect")
         require(not manual.exists(), "manual rule left behind")
         require((base / ".thinking-library/personal/00 Start.md").is_file(), "memory removed")
-    print("PASS: agent selection, upgrades, conflicts, repeat setup, disconnect and preservation.")
+        # A modified installation must fail verification and be repaired separately.
+        connect("antigravity")
+        store = base / ".thinking-library"
+        card = next((store / "releases").glob("*/superpowers-clarity/knowledge/cue.md"))
+        original_card = card.read_bytes()
+        card.write_bytes(b"local edit")
+        note = store / "personal/03 Knowledge/notes.md"
+        note.write_bytes(b"private notes")
+        before = default.read_bytes()
+        connect("antigravity", "--verify", error=True)
+        require(default.read_bytes() == before, "verification changed rules")
+        connect("antigravity")
+        fixed = next((store / "releases").glob("*-repair-*/superpowers-clarity/knowledge/cue.md"))
+        require(fixed.read_bytes() == original_card and card.read_bytes() == b"local edit", "unsafe repair")
+        require(note.read_bytes() == b"private notes" and default.read_bytes() != before, "incorrect repair")
+        connect("antigravity", "--verify")
+        connect("antigravity", "--disconnect")
+        require(default.read_bytes() == original, "disconnect after repair")
+    print("PASS: agent selection, upgrades, conflicts, repeat setup, repair, disconnect and preservation.")
 
 
 if __name__ == "__main__":

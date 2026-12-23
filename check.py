@@ -1,6 +1,7 @@
 """Offline checks using synthetic data and disposable home directories."""
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import sys
@@ -14,6 +15,13 @@ def require(test):
         raise RuntimeError("unexpected memory result in isolated test")
 
 def run():
+    root=engine.parents[1]
+    try:
+        counts=runpy.run_path(str(root / "integrity.py"))["verify"](root)
+    except (OSError, ImportError, KeyError, SyntaxError, ValueError) as exc:
+        detail = str(exc) if type(exc) is ValueError else "无法读取完整性检查程序。"
+        sys.exit("自检失败。" + detail + "请用干净副本重试。")
+    print("Library verified:", counts)
     with TemporaryDirectory() as temp:
         base=Path(temp).resolve()
         a,b=base/"project A",base/"project B"
@@ -47,6 +55,9 @@ def run():
         require(learn(*entry,"test","run-b")["item"]["status"]=="active")
         require(len(get("出图"))==1 and not get("出图",project=b) and not get("出图",user="two"))
         require(not get("音乐翻译"))
+        (vault/"03 Knowledge"/"个人草稿.md").write_text("普通文稿", encoding="utf-8")
+        fresh=call("recall","出图","--startup")
+        require(fresh["startup"]["verified"] and fresh["items"][0]["summary"]==entry[1])
         require(call("invalidate","compare","--version","2","--ref","failed-c")["item"]["status"]=="candidate")
         require(not get("图解"))
         call("confirm","compare","--version","3","--ref","approved")
