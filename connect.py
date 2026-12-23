@@ -144,6 +144,11 @@ def targets(agent, disconnect):
     if agent == "codex":
         directory = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
         paths = [directory / "AGENTS.override.md", directory / "AGENTS.md"]
+    elif agent == "antigravity":
+        # A prior manual setup may already be active in another global rule file.
+        directory = Path.home() / ".gemini"
+        paths = [folder / name for folder in (directory, directory / "config")
+                 for name in ("AGENTS.md", "GEMINI.md")]
     elif agent == "claude":
         directory = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
         paths = [directory / "CLAUDE.md"]
@@ -155,8 +160,17 @@ def targets(agent, disconnect):
     for path in paths:
         data = read_rule(path)
         rows.append((path, data, split_rule(path, data)))
+    managed = [row for row in rows if row[2]]
+    if agent == "antigravity":
+        if len(managed) > 1:
+            raise ValueError("多个 Antigravity 规则文件已接入，请先检查重复段。未修改文件。")
+        if not managed and any(data and b".thinking-library/releases/" in data for _, data, _ in rows):
+            raise ValueError("检测到手写的 Thinking Library 规则，已保留。请先核对再接入或断开。")
+        if managed:
+            return managed
+        return [] if disconnect else rows[:1]
     if disconnect:
-        return [row for row in rows if row[2]]
+        return managed
     if agent == "codex":
         selected = 0 if rows[0][1] and rows[0][1].decode("utf-8-sig").strip() else 1
         if rows[1 - selected][2]:
@@ -205,7 +219,7 @@ def update(path, old, parts, body):
 
 def main():
     parser = argparse.ArgumentParser(description="接入个人规则。manual 只生成供复制的规则文件。")
-    parser.add_argument("--agent", choices=["codex", "claude", "manual"], help="明确选择一个目标才会写入")
+    parser.add_argument("--agent", choices=["codex", "claude", "antigravity", "manual"], help="明确选择一个目标才会写入")
     parser.add_argument("--disconnect", action="store_true", help="只移除本工具写入的规则片段，保留记忆和版本文件")
     args = parser.parse_args()
     if not args.agent:
