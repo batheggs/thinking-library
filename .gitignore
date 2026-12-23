@@ -1,0 +1,28 @@
+.env
+.env.*
+*.local
+__pycache__/
+node_modules/
+.obsidian/
+.private/
+.DS_Store
+
+# Keep private notes, account settings and local exports out of shared changes.
+.thinking-library/
+personal/
+.codex/
+.claude/
+.ssh/
+**/02 Projects/
+**/03 Knowledge/
+*.local.*
+*.log
+*.jsonl
+*.sqlite*
+*.db
+*.pem
+*.key
+*.p12
+*.pfx
+*.bundle
+*.zip

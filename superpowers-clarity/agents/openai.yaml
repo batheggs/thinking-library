@@ -1,0 +1,7 @@
+interface:
+  display_name: "判断与表达"
+  short_description: "用融合版流程完成任务，按需选用认知心理学知识库与插画、图解和设计技能"
+  default_prompt: "请用 $superpowers-clarity 完成我的任务，按需查内置知识库并选用当前环境支持的图解方式，核实结果后直接交付。"
+
+policy:
+  allow_implicit_invocation: true
